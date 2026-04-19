@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Mi visor GPX</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#ffffff">
+
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+  <!-- toGeoJSON -->
+  <script src="https://unpkg.com/@tmcw/togeojson"></script>
+
+  <!-- Chart -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    body { margin:0; font-family: Arial; }
+    #map { height: 60vh; }
+    #panel {
+      position: fixed;
+      bottom: 0;
+      width: 100%;
+      height: 40%;
+      background: white;
+      border-top: 2px solid #ccc;
+      overflow: auto;
+      padding: 10px;
+    }
+    input { margin: 10px; }
+  </style>
+</head>
+
+<body>
+
+<button onclick="activarGPS()">📍 Ver mi posición</button>
+<input type="file" id="gpxFiles" multiple />
+
+<div id="map"></div>
+
+<div id="panel">
+  <h3>Rutas</h3>
+  <div id="selector"></div>
+
+  <h3>Información</h3>
+  <div id="info"></div>
+
+  <canvas id="chart"></canvas>
+</div>
+
+<script>
+const map = L.map('map').setView([45.46, 9.19], 10);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png')
+.addTo(map);
+
+let rutas = [];
+let chart = null;
+let marcadorUsuario = null;
+
+// ---------- CARGAR GUARDADOS ----------
+window.onload = function() {
+  let guardados = JSON.parse(localStorage.getItem("gpxFiles")) || [];
+
+  guardados.forEach((gpxText, i) => {
+    const parser = new DOMParser();
+    const xml = parser.parseFromString(gpxText, "text/xml");
+
+    procesarGPX(xml, "Guardado " + (i+1));
+  });
+};
+
+// ---------- SUBIR GPX ----------
+document.getElementById('gpxFiles').addEventListener('change', function(e) {
+  const files = e.target.files;
+
+  Array.from(files).forEach(file => {
+    const reader = new FileReader();
+
+    reader.onload = function(event) {
+      const parser = new DOMParser();
+      const xml = parser.parseFromString(event.target.result, "text/xml");
+
+      // guardar
+      let guardados = JSON.parse(localStorage.getItem("gpxFiles")) || [];
+      guardados.push(event.target.result);
+      localStorage.setItem("gpxFiles", JSON.stringify(guardados));
+
+      procesarGPX(xml, file.name);
+    };
+
+    reader.readAsText(file);
+  });
+});
+
+// ---------- PROCESAR GPX ----------
+function procesarGPX(xml, nombreArchivo) {
+  const geojson = toGeoJSON.gpx(xml);
+  const coords = geojson.features[0].geometry.coordinates;
+
+  const datos = calcularDatos(coords);
+
+  const capa = L.geoJSON(geojson, {
+    style: {
+      color: getRandomColor(),
+      weight: 4
+    }
+  }).addTo(map);
+
+  const ruta = {
+    nombre: nombreArchivo,
+    coords: coords,
+    distancia: datos.distancia,
+    desnivel: datos.desnivel,
+    capa: capa
+  };
+
+  rutas.push(ruta);
+  actualizarSelector();
+}
+
+// ---------- SELECTOR ----------
+function actualizarSelector() {
+  const div = document.getElementById("selector");
+  div.innerHTML = "";
+
+  rutas.forEach((ruta, i) => {
+    div.innerHTML += `
+      <label>
+        <input type="checkbox" checked onchange="toggleRuta(${i})">
+        ${ruta.nombre}
+      </label>
+      <button onclick="verInfo(${i})">Info</button>
+      <br><br>
+    `;
+  });
+}
+
+function toggleRuta(index) {
+  const ruta = rutas[index];
+
+  if (map.hasLayer(ruta.capa)) {
+    map.removeLayer(ruta.capa);
+  } else {
+    ruta.capa.addTo(map);
+  }
+}
+
+// ---------- INFO + GRÁFICO ----------
+function verInfo(index) {
+  const ruta = rutas[index];
+
+  document.getElementById("info").innerHTML = `
+    <b>${ruta.nombre}</b><br>
+    Distancia: ${ruta.distancia} km<br>
+    Desnivel: ${ruta.desnivel} m
+  `;
+
+  dibujarGrafico(ruta.coords);
+}
+
+function dibujarGrafico(coords) {
+  const elevaciones = coords.map(c => c[2] || 0);
+
+  if (chart) chart.destroy();
+
+  chart = new Chart(document.getElementById("chart"), {
+    type: 'line',
+    data: {
+      labels: elevaciones.map((_, i) => i),
+      datasets: [{
+        label: 'Elevación',
+        data: elevaciones
+      }]
+    }
+  });
+}
+
+// ---------- GPS ----------
+function activarGPS() {
+  if (navigator.geolocation) {
+    navigator.geolocation.watchPosition(pos => {
+      const lat = pos.coords.latitude;
+      const lon = pos.coords.longitude;
+
+      if (marcadorUsuario) {
+        map.removeLayer(marcadorUsuario);
+      }
+
+      marcadorUsuario = L.marker([lat, lon]).addTo(map);
+      map.setView([lat, lon], 14);
+
+    });
+  } else {
+    alert("GPS no disponible");
+  }
+}
+
+// ---------- CÁLCULO ----------
+function calcularDatos(coordinates) {
+  let distancia = 0;
+  let desnivel = 0;
+
+  for (let i = 1; i < coordinates.length; i++) {
+    const [lon1, lat1, ele1] = coordinates[i - 1];
+    const [lon2, lat2, ele2] = coordinates[i];
+
+    const d = Math.sqrt(
+      Math.pow(lat2 - lat1, 2) +
+      Math.pow(lon2 - lon1, 2)
+    ) * 111;
+
+    distancia += d;
+
+    if (ele2 && ele1 && ele2 > ele1) {
+      desnivel += (ele2 - ele1);
+    }
+  }
+
+  return {
+    distancia: distancia.toFixed(2),
+    desnivel: Math.round(desnivel)
+  };
+}
+
+// ---------- COLOR ----------
+function getRandomColor() {
+  return '#' + Math.floor(Math.random()*16777215).toString(16);
+}
+
+// ---------- SERVICE WORKER ----------
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js");
+}
+</script>
+
+</body>
+</html>
