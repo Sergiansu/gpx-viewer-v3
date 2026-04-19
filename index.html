@@ -5,32 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
   <link rel="manifest" href="manifest.json">
-  <meta name="theme-color" content="#ffffff">
 
-  <!-- Leaflet -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
   <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 
-  <!-- toGeoJSON -->
   <script src="https://unpkg.com/@tmcw/togeojson"></script>
-
-  <!-- Chart -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
   <style>
     body { margin:0; font-family: Arial; }
     #map { height: 60vh; }
+
     #panel {
       position: fixed;
       bottom: 0;
       width: 100%;
-      height: 40%;
+      height: 40vh;
       background: white;
       border-top: 2px solid #ccc;
-      overflow: auto;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #panelContent {
+      overflow-y: auto;
+      flex: 1;
       padding: 10px;
     }
-    input { margin: 10px; }
   </style>
 </head>
 
@@ -42,26 +43,98 @@
 <div id="map"></div>
 
 <div id="panel">
-  <h3>Rutas</h3>
-  <div id="selector"></div>
+  <div id="panelContent">
 
-  <h3>Información</h3>
-  <div id="info"></div>
+    <h3>Rutas</h3>
+    <div id="selector"></div>
 
-  <canvas id="chart"></canvas>
+    <h3>Información</h3>
+    <div id="info"></div>
+
+    <canvas id="chart"></canvas>
+
+  </div>
 </div>
 
 <script>
 const map = L.map('map').setView([45.46, 9.19], 10);
 
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png')
-.addTo(map);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
 
 let rutas = [];
 let chart = null;
 let marcadorUsuario = null;
+let marcadorDireccion = null;
 
-// ---------- CARGAR GUARDADOS ----------
+// ---------- GPS ----------
+function activarGPS() {
+  if (!navigator.geolocation) {
+    alert("GPS no disponible");
+    return;
+  }
+
+  navigator.geolocation.watchPosition(pos => {
+
+    const lat = pos.coords.latitude;
+    const lon = pos.coords.longitude;
+    const heading = pos.coords.heading;
+
+    // marcador usuario
+    if (!marcadorUsuario) {
+      marcadorUsuario = L.marker([lat, lon]).addTo(map);
+    } else {
+      marcadorUsuario.setLatLng([lat, lon]);
+    }
+
+    // flecha dirección
+    if (heading !== null) {
+
+      const icon = L.divIcon({
+        className: "arrow",
+        html: "⬆️",
+        iconSize: [20, 20]
+      });
+
+      if (!marcadorDireccion) {
+        marcadorDireccion = L.marker([lat, lon], { icon }).addTo(map);
+      } else {
+        marcadorDireccion.setLatLng([lat, lon]);
+      }
+
+      const el = marcadorDireccion.getElement();
+      if (el) {
+        el.style.transform = `rotate(${heading}deg)`;
+      }
+    }
+
+    // ❌ IMPORTANTE: quitado setView para que no te centre solo
+
+  }, { enableHighAccuracy: true });
+}
+
+// ---------- CARGA GPX ----------
+document.getElementById('gpxFiles').addEventListener('change', function(e) {
+
+  Array.from(e.target.files).forEach(file => {
+    const reader = new FileReader();
+
+    reader.onload = function(event) {
+
+      let guardados = JSON.parse(localStorage.getItem("gpxFiles")) || [];
+      guardados.push(event.target.result);
+      localStorage.setItem("gpxFiles", JSON.stringify(guardados));
+
+      const parser = new DOMParser();
+      const xml = parser.parseFromString(event.target.result, "text/xml");
+
+      procesarGPX(xml, file.name);
+    };
+
+    reader.readAsText(file);
+  });
+});
+
+// ---------- CARGA AUTOMÁTICA ----------
 window.onload = function() {
   let guardados = JSON.parse(localStorage.getItem("gpxFiles")) || [];
 
@@ -73,31 +146,9 @@ window.onload = function() {
   });
 };
 
-// ---------- SUBIR GPX ----------
-document.getElementById('gpxFiles').addEventListener('change', function(e) {
-  const files = e.target.files;
+// ---------- PROCESAR ----------
+function procesarGPX(xml, nombre) {
 
-  Array.from(files).forEach(file => {
-    const reader = new FileReader();
-
-    reader.onload = function(event) {
-      const parser = new DOMParser();
-      const xml = parser.parseFromString(event.target.result, "text/xml");
-
-      // guardar
-      let guardados = JSON.parse(localStorage.getItem("gpxFiles")) || [];
-      guardados.push(event.target.result);
-      localStorage.setItem("gpxFiles", JSON.stringify(guardados));
-
-      procesarGPX(xml, file.name);
-    };
-
-    reader.readAsText(file);
-  });
-});
-
-// ---------- PROCESAR GPX ----------
-function procesarGPX(xml, nombreArchivo) {
   const geojson = toGeoJSON.gpx(xml);
   const coords = geojson.features[0].geometry.coordinates;
 
@@ -110,15 +161,14 @@ function procesarGPX(xml, nombreArchivo) {
     }
   }).addTo(map);
 
-  const ruta = {
-    nombre: nombreArchivo,
-    coords: coords,
+  rutas.push({
+    nombre,
+    coords,
     distancia: datos.distancia,
     desnivel: datos.desnivel,
-    capa: capa
-  };
+    capa
+  });
 
-  rutas.push(ruta);
   actualizarSelector();
 }
 
@@ -139,8 +189,8 @@ function actualizarSelector() {
   });
 }
 
-function toggleRuta(index) {
-  const ruta = rutas[index];
+function toggleRuta(i) {
+  const ruta = rutas[i];
 
   if (map.hasLayer(ruta.capa)) {
     map.removeLayer(ruta.capa);
@@ -149,9 +199,9 @@ function toggleRuta(index) {
   }
 }
 
-// ---------- INFO + GRÁFICO ----------
-function verInfo(index) {
-  const ruta = rutas[index];
+// ---------- INFO ----------
+function verInfo(i) {
+  const ruta = rutas[i];
 
   document.getElementById("info").innerHTML = `
     <b>${ruta.nombre}</b><br>
@@ -162,66 +212,43 @@ function verInfo(index) {
   dibujarGrafico(ruta.coords);
 }
 
+// ---------- GRAFICO ----------
 function dibujarGrafico(coords) {
-  const elevaciones = coords.map(c => c[2] || 0);
+  const elev = coords.map(c => c[2] || 0);
 
   if (chart) chart.destroy();
 
   chart = new Chart(document.getElementById("chart"), {
     type: 'line',
     data: {
-      labels: elevaciones.map((_, i) => i),
+      labels: elev.map((_, i) => i),
       datasets: [{
         label: 'Elevación',
-        data: elevaciones
+        data: elev
       }]
     }
   });
 }
 
-// ---------- GPS ----------
-function activarGPS() {
-  if (navigator.geolocation) {
-    navigator.geolocation.watchPosition(pos => {
-      const lat = pos.coords.latitude;
-      const lon = pos.coords.longitude;
-
-      if (marcadorUsuario) {
-        map.removeLayer(marcadorUsuario);
-      }
-
-      marcadorUsuario = L.marker([lat, lon]).addTo(map);
-      map.setView([lat, lon], 14);
-
-    });
-  } else {
-    alert("GPS no disponible");
-  }
-}
-
-// ---------- CÁLCULO ----------
-function calcularDatos(coordinates) {
-  let distancia = 0;
+// ---------- CALCULO ----------
+function calcularDatos(coords) {
+  let dist = 0;
   let desnivel = 0;
 
-  for (let i = 1; i < coordinates.length; i++) {
-    const [lon1, lat1, ele1] = coordinates[i - 1];
-    const [lon2, lat2, ele2] = coordinates[i];
+  for (let i = 1; i < coords.length; i++) {
+    const [lon1, lat1, e1] = coords[i - 1];
+    const [lon2, lat2, e2] = coords[i];
 
-    const d = Math.sqrt(
+    dist += Math.sqrt(
       Math.pow(lat2 - lat1, 2) +
       Math.pow(lon2 - lon1, 2)
     ) * 111;
 
-    distancia += d;
-
-    if (ele2 && ele1 && ele2 > ele1) {
-      desnivel += (ele2 - ele1);
-    }
+    if (e2 > e1) desnivel += e2 - e1;
   }
 
   return {
-    distancia: distancia.toFixed(2),
+    distancia: dist.toFixed(2),
     desnivel: Math.round(desnivel)
   };
 }
@@ -231,7 +258,7 @@ function getRandomColor() {
   return '#' + Math.floor(Math.random()*16777215).toString(16);
 }
 
-// ---------- SERVICE WORKER ----------
+// ---------- SW ----------
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js");
 }
